@@ -145,6 +145,7 @@ class WxCleanerApp:
         self.all_rows = []
         self.is_scanning = False
         self.cancel_event = threading.Event()
+        self.scan_time_widgets = []  # 扫描期间需要禁用的控件
 
         self.setup_ui()
 
@@ -201,9 +202,9 @@ class WxCleanerApp:
         self.min_size_entry = ttk.Entry(opt_row, textvariable=self.min_size_var, width=7)
         self.min_size_entry.pack(side=LEFT, padx=(5, 2))
         self.min_size_unit = tk.StringVar(value="KB")
-        ttk.Combobox(opt_row, textvariable=self.min_size_unit,
-                     values=["B", "KB", "MB", "GB"], width=5,
-                     state="readonly").pack(side=LEFT, padx=(0, 16))
+        unit_dd = self._make_dropdown(opt_row, self.min_size_unit, ["B", "KB", "MB", "GB"])
+        unit_dd.pack(side=LEFT, padx=(0, 16))
+        self.scan_time_widgets = [self.min_size_entry, unit_dd]
         self.fast_mode_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(opt_row, text="快速模式（跳过全量校验，结果为疑似重复）",
                         variable=self.fast_mode_var, bootstyle="round-toggle").pack(side=LEFT)
@@ -239,17 +240,12 @@ class WxCleanerApp:
         self.filter_size = tk.StringVar()
         ttk.Entry(policy_row, textvariable=self.filter_size, width=7).pack(side=LEFT, padx=(5, 2))
         self.filter_size_unit = tk.StringVar(value="KB")
-        ttk.Combobox(policy_row, textvariable=self.filter_size_unit,
-                     values=["B", "KB", "MB", "GB"], width=5,
-                     state="readonly").pack(side=LEFT, padx=(0, 16))
+        self._make_dropdown(policy_row, self.filter_size_unit, ["B", "KB", "MB", "GB"]).pack(side=LEFT, padx=(0, 16))
         ttk.Label(policy_row, text="保留策略", background=C["bg"],
                   foreground=C["muted"]).pack(side=LEFT)
         self.keep_policy_var = tk.StringVar(value="保留路径最短")
-        policy_combo = ttk.Combobox(policy_row, textvariable=self.keep_policy_var,
-                                    values=list(KEEP_POLICIES.keys()), width=14,
-                                    state="readonly")
-        policy_combo.pack(side=LEFT, padx=5)
-        policy_combo.bind("<<ComboboxSelected>>", lambda e: self.apply_keep_policy())
+        self._make_dropdown(policy_row, self.keep_policy_var, list(KEEP_POLICIES.keys()),
+                             on_change=self.apply_keep_policy).pack(side=LEFT, padx=5)
 
         # --- 列表卡片 ---
         list_card = tk.Frame(main_frame, bg=C["card"], highlightbackground=C["border"],
@@ -335,6 +331,62 @@ class WxCleanerApp:
         if path:
             self.scan_path.set(path)
 
+    # ---- 自绘下拉: Label + Canvas 三角箭头，规避 ttk/字体箭头的丑渲染 ----
+    def _make_dropdown(self, parent, variable, values, on_change=None, min_width=36):
+        menu = tk.Menu(self.root, tearoff=0, font=self.ui_font_normal)
+        def choose(v):
+            variable.set(v)
+            if on_change:
+                on_change()
+        for v in values:
+            menu.add_command(label=v, command=lambda vv=v: choose(vv))
+
+        frame = tk.Frame(parent, bg=C["card"], highlightbackground=C["border"],
+                         highlightthickness=1)
+        label = tk.Label(frame, textvariable=variable, bg=C["card"], fg=C["text"],
+                         font=self.ui_font_normal, padx=8, pady=3,
+                         width=max(min_width // 8, 1), anchor=W)
+        label.pack(side=LEFT)
+        # 光滑的下滑三角, 手绘多边形
+        cv = tk.Canvas(frame, width=10, height=12, bg=C["card"],
+                       highlightthickness=0, bd=0)
+        tri = cv.create_polygon(1, 4, 9, 4, 5, 9, fill=C["muted"], width=0,
+                                smooth=True)
+        cv.pack(side=RIGHT, padx=(2, 7))
+
+        enabled = {"on": True}
+        def popup(event):
+            if not enabled["on"]:
+                return
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                menu.grab_release()
+
+        def set_enabled(on):
+            enabled["on"] = on
+            bg = C["card"] if on else "#EDF0F4"
+            fg = C["text"] if on else C["muted"]
+            frame.configure(highlightbackground=C["border"] if on else "#EDF0F4", bg=bg)
+            label.configure(bg=bg, fg=fg)
+            cv.configure(bg=bg)
+            cv.itemconfigure(tri, fill=C["muted"] if on else "#C3CBD6")
+
+        frame.set_enabled = set_enabled
+
+        def hover(on):
+            if not enabled["on"]:
+                return
+            bg = "#F0F3F7" if on else C["card"]
+            for w in (frame, label, cv):
+                w.configure(bg=bg)
+
+        for w in (frame, label, cv):
+            w.bind("<Button-1>", popup)
+            w.bind("<Enter>", lambda e: hover(True))
+            w.bind("<Leave>", lambda e: hover(False))
+        return frame
+
     # ---- 扫描控制：按钮兼作 开始/取消，扫描期间禁用重复触发 ----
     def on_scan_button(self):
         if self.is_scanning:
@@ -349,10 +401,18 @@ class WxCleanerApp:
         if scanning:
             self.cancel_event.clear()
             self.scan_btn.configure(text="取消扫描", bootstyle="danger-outline")
-            self.min_size_entry.configure(state="disabled")
+            for w in self.scan_time_widgets:
+                if hasattr(w, "set_enabled"):
+                    w.set_enabled(False)
+                else:
+                    w.configure(state="disabled")
         else:
-            self.scan_btn.configure(text="开始扫描", bootstyle="primary", state="normal")
-            self.min_size_entry.configure(state="normal")
+            self.scan_btn.configure(text="开始扫描", bootstyle="success", state="normal")
+            for w in self.scan_time_widgets:
+                if hasattr(w, "set_enabled"):
+                    w.set_enabled(True)
+                else:
+                    w.configure(state="normal")
 
     def start_scan_thread(self):
         path = self.scan_path.get()
