@@ -55,7 +55,8 @@ class WxCleanerApp:
     def __init__(self, root):
         self.root = root
         self.root.title("WxCleaner - 微信重复文件清理工具")
-        self.root.geometry("1100x800")
+        self.root.geometry("1150x820")
+        self.root.minsize(960, 620)
 
         # 跨平台字体配置
         self.ui_font_normal = get_platform_font(is_bold=False, size=10)
@@ -75,8 +76,13 @@ class WxCleanerApp:
 
         # 针对特定的 Treeview 设置样式
         style = ttk.Style()
-        style.configure("Treeview", font=self.ui_font_normal, rowheight=30)
+        style.configure("Treeview", font=self.ui_font_normal, rowheight=32,
+                        fieldbackground="#ffffff")
         style.configure("Treeview.Heading", font=get_platform_font(is_bold=True, size=11))
+        # 选中行高亮色与红/绿状态色协调
+        style.map("Treeview",
+                  background=[("selected", "#d5e8f7")],
+                  foreground=[("selected", "#1a1a1a")])
 
         self.scan_path = tk.StringVar()
         # 自动探测并预填默认微信路径（若目录存在）
@@ -99,7 +105,7 @@ class WxCleanerApp:
         main_frame.pack(fill=BOTH, expand=YES)
 
         # --- 顶部工具栏 ---
-        top_frame = ttk.Labelframe(main_frame, text="扫描设置", padding="10")
+        top_frame = ttk.Labelframe(main_frame, text="扫描设置", padding="10", bootstyle="primary")
         top_frame.pack(fill=X, pady=(0, 10))
 
         row1 = ttk.Frame(top_frame)
@@ -129,7 +135,7 @@ class WxCleanerApp:
                         variable=self.fast_mode_var, bootstyle="round-toggle").pack(side=LEFT)
 
         # --- 结果筛选栏 ---
-        filter_frame = ttk.Labelframe(main_frame, text="结果筛选", padding="10")
+        filter_frame = ttk.Labelframe(main_frame, text="结果筛选", padding="10", bootstyle="info")
         filter_frame.pack(fill=X, pady=(0, 10))
 
         frow1 = ttk.Frame(filter_frame)
@@ -337,9 +343,11 @@ class WxCleanerApp:
 
     def update_results(self):
         self.progress['value'] = 100
-        # 配置 Tag 样式
+        # 配置 Tag 样式: 状态色 + 隔行条纹
         self.tree.tag_configure("duplicate", foreground="#e74c3c") # 浅红色
         self.tree.tag_configure("original", foreground="#27ae60")  # 浅绿色
+        self.tree.tag_configure("even", background="#ffffff")
+        self.tree.tag_configure("odd", background="#f6f8fa")
 
         # 构建数据模型 (mtime 先取好，供保留策略与表格显示复用)
         self.all_rows = []
@@ -398,8 +406,10 @@ class WxCleanerApp:
         for row in self.all_rows:
             if not self._row_matches_filter(row):
                 continue
+            # 隔行条纹底色，提升长列表可读性
+            stripe = "even" if shown % 2 == 0 else "odd"
             status = "保留" if row["keep"] else "重复"
-            tags = ("original",) if row["keep"] else ("duplicate",)
+            tags = (("original", stripe) if row["keep"] else ("duplicate", stripe))
             mtime_str = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(row["mtime"])) if row["mtime"] else "未知"
             self.tree.insert("", tk.END,
                              values=(count, row["path"], format_size(row["size"]), mtime_str, status),
