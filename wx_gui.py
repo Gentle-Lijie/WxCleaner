@@ -7,6 +7,7 @@ import os
 import sys
 import time
 import concurrent.futures
+from collections import defaultdict
 from send2trash import send2trash
 from scanner import find_duplicates, ScanCancelled
 from platform_utils import (
@@ -18,6 +19,13 @@ from platform_utils import (
 )
 
 SIZE_UNITS = {"B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3}
+
+# 保留策略定义: 显示名 -> 排序 key (保留排序后的第一个)
+KEEP_POLICIES = {
+    "保留路径最短": lambda row: (len(row["path"]), row["path"]),
+    "保留最新修改": lambda row: -row["mtime"],
+    "保留最早修改": lambda row: row["mtime"],
+}
 
 def parse_size_input(value_str, unit):
     """把 '100' + 'KB' 解析为字节数，非法输入返回 None。"""
@@ -76,7 +84,10 @@ class WxCleanerApp:
         if default_path and os.path.exists(default_path):
             self.scan_path.set(default_path)
 
-        self.duplicates = {} # {hash: [paths]}
+        self.duplicates = {} # {(size, hash): [paths]}
+        # 扫描结果数据模型: [{hash, path, size, mtime, keep}, ...]
+        # keep=True 表示该组内建议保留的源文件
+        self.all_rows = []
         self.is_scanning = False
         self.cancel_event = threading.Event()
 
@@ -116,6 +127,49 @@ class WxCleanerApp:
         self.fast_mode_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(row2, text="快速模式（跳过全量校验，结果为疑似重复）",
                         variable=self.fast_mode_var, bootstyle="round-toggle").pack(side=LEFT)
+
+        # --- 结果筛选栏 ---
+        filter_frame = ttk.Labelframe(main_frame, text="结果筛选", padding="10")
+        filter_frame.pack(fill=X, pady=(0, 10))
+
+        frow1 = ttk.Frame(filter_frame)
+        frow1.pack(fill=X)
+        ttk.Label(frow1, text="路径包含:").pack(side=LEFT)
+        self.filter_keyword = tk.StringVar()
+        ttk.Entry(frow1, textvariable=self.filter_keyword, width=30).pack(side=LEFT, padx=(5, 15))
+
+        ttk.Label(frow1, text="仅显示 ≥ ").pack(side=LEFT)
+        self.filter_size = tk.StringVar()
+        ttk.Entry(frow1, textvariable=self.filter_size, width=8).pack(side=LEFT, padx=(5, 2))
+        self.filter_size_unit = tk.StringVar(value="KB")
+        ttk.Combobox(frow1, textvariable=self.filter_size_unit,
+                     values=["B", "KB", "MB", "GB"], width=5,
+                     state="readonly").pack(side=LEFT, padx=(0, 15))
+
+        ttk.Label(frow1, text="扩展名:").pack(side=LEFT)
+        self.filter_ext = tk.StringVar()
+        ttk.Entry(frow1, textvariable=self.filter_ext, width=18).pack(side=LEFT, padx=(5, 15))
+        ttk.Label(frow1, text="(逗号分隔，如 pdf, zip)", bootstyle="secondary").pack(side=LEFT)
+
+        ttk.Button(frow1, text="应用筛选", command=self.rebuild_tree,
+                   bootstyle="primary-outline").pack(side=RIGHT, padx=5)
+        ttk.Button(frow1, text="清除筛选", command=self.clear_filter,
+                   bootstyle="secondary-outline").pack(side=RIGHT, padx=5)
+
+        # 保留策略
+        frow2 = ttk.Frame(filter_frame)
+        frow2.pack(fill=X, pady=(8, 0))
+        ttk.Label(frow2, text="保留策略:").pack(side=LEFT)
+        self.keep_policy_var = tk.StringVar(value="保留路径最短")
+        policy_combo = ttk.Combobox(frow2, textvariable=self.keep_policy_var,
+                                    values=list(KEEP_POLICIES.keys()), width=14,
+                                    state="readonly")
+        policy_combo.pack(side=LEFT, padx=5)
+        policy_combo.bind("<<ComboboxSelected>>", lambda e: self.apply_keep_policy())
+        ttk.Label(frow2, text="（决定每组重复中绿色保留哪个文件，切换后重新标记）",
+                  bootstyle="secondary").pack(side=LEFT, padx=5)
+        self.filter_stats_label = ttk.Label(frow2, text="", bootstyle="secondary")
+        self.filter_stats_label.pack(side=RIGHT)
 
         # --- 中间列表区域 ---
         list_frame = ttk.Labelframe(main_frame, text="重复文件列表 (红色标记为建议清理项)", padding="10")
@@ -283,30 +337,85 @@ class WxCleanerApp:
         self.tree.tag_configure("duplicate", foreground="#e74c3c") # 浅红色
         self.tree.tag_configure("original", foreground="#27ae60")  # 浅绿色
 
-        total_groups = len(self.duplicates)
-        total_files = sum(len(p) for p in self.duplicates.values())
-
-        count = 1
+        # 构建数据模型 (mtime 先取好，供保留策略与表格显示复用)
+        self.all_rows = []
         for h, paths in self.duplicates.items():
-            # 策略：保留路径最短的文件
-            paths.sort(key=lambda x: len(x))
-
-            for i, p in enumerate(paths):
+            for p in paths:
                 try:
                     stat = os.stat(p)
-                    size_str = format_size(stat.st_size)
-                    mtime_str = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(stat.st_mtime))
+                    size, mtime = stat.st_size, stat.st_mtime
                 except OSError:
-                    size_str = "未知"
-                    mtime_str = "未知"
+                    size, mtime = 0, 0
+                self.all_rows.append({"hash": h, "path": p, "size": size, "mtime": mtime, "keep": False})
 
-                status = "保留" if i == 0 else "重复"
-                tags = ("original",) if i == 0 else ("duplicate",)
+        self.apply_keep_policy()
+        self.rebuild_tree()
 
-                self.tree.insert("", tk.END, values=(count, p, size_str, mtime_str, status), tags=tags)
-                count += 1
-
+        total_groups = len(self.duplicates)
+        total_files = len(self.all_rows)
         self.status_label.config(text=f"完成！找到 {total_groups} 组重复，共 {total_files} 个文件", bootstyle="success")
+
+    def apply_keep_policy(self):
+        """按当前保留策略，为每组重复标记一个 keep=True 的源文件。"""
+        keyfunc = KEEP_POLICIES.get(self.keep_policy_var.get(),
+                                    KEEP_POLICIES["保留路径最短"])
+        groups = defaultdict(list)
+        for row in self.all_rows:
+            groups[row["hash"]].append(row)
+        for rows in groups.values():
+            keeper = min(rows, key=keyfunc)
+            for row in rows:
+                row["keep"] = (row is keeper)
+
+    def _row_matches_filter(self, row):
+        keyword = self.filter_keyword.get().strip().lower()
+        if keyword and keyword not in row["path"].lower():
+            return False
+        if self.filter_size.get().strip():
+            threshold = parse_size_input(self.filter_size.get(), self.filter_size_unit.get())
+            if threshold is not None and row["size"] < threshold:
+                return False
+        exts_raw = self.filter_ext.get().strip()
+        if exts_raw:
+            wanted = {e.strip().lstrip(".").lower() for e in exts_raw.split(",") if e.strip()}
+            if wanted and os.path.splitext(row["path"])[1].lstrip(".").lower() not in wanted:
+                return False
+        return True
+
+    def rebuild_tree(self):
+        """按当前筛选条件从 self.all_rows 重建表格。"""
+        # 清空现有内容与选中
+        self.tree.selection_remove(self.tree.selection())
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+
+        shown = 0
+        count = 1
+        for row in self.all_rows:
+            if not self._row_matches_filter(row):
+                continue
+            status = "保留" if row["keep"] else "重复"
+            tags = ("original",) if row["keep"] else ("duplicate",)
+            mtime_str = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(row["mtime"])) if row["mtime"] else "未知"
+            self.tree.insert("", tk.END,
+                             values=(count, row["path"], format_size(row["size"]), mtime_str, status),
+                             tags=tags)
+            count += 1
+            shown += 1
+
+        if self.all_rows:
+            hidden_groups = len({r["hash"] for r in self.all_rows} - {r["hash"] for r in self.all_rows if self._row_matches_filter(r)})
+            self.filter_stats_label.config(
+                text=f"显示 {shown} / {len(self.all_rows)} 个文件" + (f"（隐藏 {hidden_groups} 组）" if shown < len(self.all_rows) else ""))
+        else:
+            self.filter_stats_label.config(text="")
+        self.selection_label.config(text="")
+
+    def clear_filter(self):
+        self.filter_keyword.set("")
+        self.filter_size.set("")
+        self.filter_ext.set("")
+        self.rebuild_tree()
 
     def on_tree_select(self, event):
         selected_items = self.tree.selection()
@@ -343,11 +452,18 @@ class WxCleanerApp:
         except Exception as e:
             messagebox.showerror("错误", f"无法打开文件夹: {e}")
 
+    def _set_keep_by_path(self, path, keep):
+        """右键手动标记时同步数据模型，避免与保留策略状态脱节。"""
+        for row in self.all_rows:
+            if row["path"] == str(path):
+                row["keep"] = keep
+
     def unmark_item(self):
         for item in self.tree.selection():
             vals = list(self.tree.item(item)['values'])
             vals[4] = "保留"
             self.tree.item(item, values=vals, tags=("original",))
+            self._set_keep_by_path(vals[1], True)
         self.on_tree_select(None)
 
     def mark_item(self):
@@ -355,6 +471,7 @@ class WxCleanerApp:
             vals = list(self.tree.item(item)['values'])
             vals[4] = "重复"
             self.tree.item(item, values=vals, tags=("duplicate",))
+            self._set_keep_by_path(vals[1], False)
         self.on_tree_select(None)
 
     def select_all_duplicates(self):
