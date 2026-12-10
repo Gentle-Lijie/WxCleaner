@@ -20,6 +20,30 @@ from platform_utils import (
 
 SIZE_UNITS = {"B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3}
 
+# ---- 设计 token -----------------------------------------------------------
+C = {
+    "bg":       "#F4F6F8",  # 窗口底
+    "card":     "#FFFFFF",  # 卡片面
+    "border":   "#E3E8EF",  # 分隔线/描边
+    "text":     "#1F2937",  # 主文字
+    "muted":    "#7A8699",  # 次要文字
+    "green":    "#07C160",  # 微信绿 accent (扫描/进度/保留)
+    "green_dk": "#0AA855",  # accent 按下态
+    "red":      "#E5484D",  # 仅危险操作
+    "row_alt":  "#F8FAFC",  # 列表条纹
+    "sel":      "#DDF3E7",  # 选中行 (绿染)
+}
+
+def get_mono_font(size=10, bold=False):
+    """等宽字体: 数字/大小的仪表感签名。"""
+    if sys.platform == "darwin":
+        fam = "Menlo"
+    elif sys.platform == "win32":
+        fam = "Consolas"
+    else:
+        fam = "DejaVu Sans Mono"
+    return (fam, size, "bold") if bold else (fam, size)
+
 # 保留策略定义: 显示名 -> 排序 key (保留排序后的第一个)
 KEEP_POLICIES = {
     "保留路径最短": lambda row: (len(row["path"]), row["path"]),
@@ -55,12 +79,16 @@ class WxCleanerApp:
     def __init__(self, root):
         self.root = root
         self.root.title("WxCleaner - 微信重复文件清理工具")
-        self.root.geometry("1150x820")
+        self.root.geometry("1150x840")
         self.root.minsize(960, 620)
+        self.root.configure(bg=C["bg"])
 
         # 跨平台字体配置
         self.ui_font_normal = get_platform_font(is_bold=False, size=10)
         self.ui_font_bold = get_platform_font(is_bold=True, size=10)
+        self.ui_font_title = get_platform_font(is_bold=True, size=15)
+        self.ui_font_stat = get_mono_font(22, bold=True)
+        self.ui_font_mono = get_mono_font(10)
 
         # 设置窗口图标 (仅在 Windows 原生支持时加载)
         if should_load_ico():
@@ -74,15 +102,36 @@ class WxCleanerApp:
         # 设置全局字体大小
         self.root.option_add("*Font", self.ui_font_normal)
 
-        # 针对特定的 Treeview 设置样式
+        # ---- 样式系统 ----
         style = ttk.Style()
+        style.configure(".", background=C["bg"], foreground=C["text"],
+                        font=self.ui_font_normal)
+        style.configure("Card.TFrame", background=C["card"])
+        style.configure("Bg.TFrame", background=C["bg"])
+        style.configure("Card.TLabel", background=C["card"], foreground=C["text"])
+        style.configure("CardMuted.TLabel", background=C["card"], foreground=C["muted"],
+                        font=self.ui_font_normal)
+        style.configure("BgMuted.TLabel", background=C["bg"], foreground=C["muted"])
+        style.configure("AppTitle.TLabel", background=C["bg"], foreground=C["text"],
+                        font=self.ui_font_title)
+        style.configure("Stat.TLabel", background=C["card"], foreground=C["text"],
+                        font=self.ui_font_stat)
+        style.configure("StatCap.TLabel", background=C["card"], foreground=C["muted"])
+        # 表格: 白底、32 行高、选中绿染、表头小写间距感
         style.configure("Treeview", font=self.ui_font_normal, rowheight=32,
-                        fieldbackground="#ffffff")
-        style.configure("Treeview.Heading", font=get_platform_font(is_bold=True, size=11))
-        # 选中行高亮色与红/绿状态色协调
+                        background=C["card"], fieldbackground=C["card"],
+                        foreground=C["text"], borderwidth=0, relief="flat")
+        style.configure("Treeview.Heading",
+                        font=get_platform_font(is_bold=True, size=10),
+                        background="#EEF1F5", foreground=C["muted"],
+                        relief="flat", borderwidth=0, padding=(8, 7))
+        style.map("Treeview.Heading", background=[("active", "#E5E9F0")])
         style.map("Treeview",
-                  background=[("selected", "#d5e8f7")],
-                  foreground=[("selected", "#1a1a1a")])
+                  background=[("selected", C["sel"])],
+                  foreground=[("selected", C["text"])])
+        # 进度条统一 accent 绿
+        style.configure("Success.Horizontal.TProgressbar", troughcolor=C["border"],
+                        background=C["green"], borderwidth=0, thickness=8)
 
         self.scan_path = tk.StringVar()
         # 自动探测并预填默认微信路径（若目录存在）
@@ -101,98 +150,122 @@ class WxCleanerApp:
 
     def setup_ui(self):
         # 主容器
-        main_frame = ttk.Frame(self.root, padding="15")
+        main_frame = ttk.Frame(self.root, padding="20 15 20 15", style="Bg.TFrame")
         main_frame.pack(fill=BOTH, expand=YES)
 
-        # --- 顶部工具栏 ---
-        top_frame = ttk.Labelframe(main_frame, text="扫描设置", padding="10", bootstyle="primary")
-        top_frame.pack(fill=X, pady=(0, 10))
+        # --- 页头: 应用名 + 路径 + 主操作 ---
+        header = ttk.Frame(main_frame, style="Bg.TFrame")
+        header.pack(fill=X, pady=(0, 12))
 
-        row1 = ttk.Frame(top_frame)
-        row1.pack(fill=X, pady=(0, 8))
-        ttk.Label(row1, text="扫描路径:", font=self.ui_font_bold).pack(side=LEFT)
-        self.entry = ttk.Entry(row1, textvariable=self.scan_path, font=self.ui_font_normal)
-        self.entry.pack(side=LEFT, fill=X, expand=YES, padx=10)
-        ttk.Button(row1, text="浏览", command=self.browse_folder, bootstyle="outline-primary").pack(side=LEFT, padx=5)
-        self.scan_btn = ttk.Button(row1, text="开始扫描", command=self.on_scan_button, bootstyle="primary")
-        self.scan_btn.pack(side=LEFT, padx=5)
+        title_box = ttk.Frame(header, style="Bg.TFrame")
+        title_box.pack(side=LEFT)
+        ttk.Label(title_box, text="WxCleaner", style="AppTitle.TLabel").pack(anchor=W)
+        ttk.Label(title_box, text="微信重复文件清理 · 红色为建议清理项，绿色为每组保留源文件",
+                  background=C["bg"], foreground=C["muted"]).pack(anchor=W)
 
-        # 第二行：过滤选项
-        row2 = ttk.Frame(top_frame)
-        row2.pack(fill=X)
-        ttk.Label(row2, text="最小文件大小:").pack(side=LEFT)
+        self.entry = ttk.Entry(header, textvariable=self.scan_path, font=self.ui_font_normal)
+        self.entry.pack(side=LEFT, fill=X, expand=YES, padx=(24, 8), pady=(6, 0))
+        ttk.Button(header, text="浏览", command=self.browse_folder,
+                   bootstyle="secondary-outline").pack(side=LEFT, padx=(0, 6), pady=(6, 0))
+        self.scan_btn = ttk.Button(header, text="开始扫描", command=self.on_scan_button,
+                                   bootstyle="success", padding=(16, 6))
+        self.scan_btn.pack(side=LEFT, pady=(6, 0))
+
+        # --- 统计 hero: 工具最有价值的输出放在最显眼处 ---
+        hero = tk.Frame(main_frame, bg=C["card"], highlightbackground=C["border"],
+                        highlightthickness=1)
+        hero.pack(fill=X, pady=(0, 10), ipady=14)
+
+        def stat_block(parent, caption):
+            block = tk.Frame(parent, bg=C["card"])
+            block.pack(side=LEFT, expand=YES)
+            value = tk.Label(block, text="—", font=self.ui_font_stat,
+                             bg=C["card"], fg=C["text"])
+            value.pack()
+            tk.Label(block, text=caption, font=self.ui_font_normal,
+                     bg=C["card"], fg=C["muted"]).pack(pady=(2, 0))
+            return value
+
+        self.stat_groups = stat_block(hero, "重复组")
+        self.stat_files = stat_block(hero, "涉及文件")
+        self.stat_space = stat_block(hero, "预计可释放")
+        # 绿色强调“可释放”——这是用户来此的目的
+        self.stat_space.configure(fg=C["green"])
+
+        # --- 扫描选项行 (轻量, 无分组框) ---
+        opt_row = ttk.Frame(main_frame, style="Bg.TFrame")
+        opt_row.pack(fill=X, pady=(0, 6))
+        ttk.Label(opt_row, text="仅扫描 ≥", background=C["bg"],
+                  foreground=C["muted"]).pack(side=LEFT)
         self.min_size_var = tk.StringVar(value="100")
-        self.min_size_entry = ttk.Entry(row2, textvariable=self.min_size_var, width=8)
+        self.min_size_entry = ttk.Entry(opt_row, textvariable=self.min_size_var, width=7)
         self.min_size_entry.pack(side=LEFT, padx=(5, 2))
         self.min_size_unit = tk.StringVar(value="KB")
-        size_unit_combo = ttk.Combobox(row2, textvariable=self.min_size_unit,
-                                       values=["B", "KB", "MB", "GB"], width=5,
-                                       state="readonly")
-        size_unit_combo.pack(side=LEFT, padx=(0, 15))
-
+        ttk.Combobox(opt_row, textvariable=self.min_size_unit,
+                     values=["B", "KB", "MB", "GB"], width=5,
+                     state="readonly").pack(side=LEFT, padx=(0, 16))
         self.fast_mode_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(row2, text="快速模式（跳过全量校验，结果为疑似重复）",
+        ttk.Checkbutton(opt_row, text="快速模式（跳过全量校验，结果为疑似重复）",
                         variable=self.fast_mode_var, bootstyle="round-toggle").pack(side=LEFT)
 
-        # --- 结果筛选栏 ---
-        filter_frame = ttk.Labelframe(main_frame, text="结果筛选", padding="10", bootstyle="info")
-        filter_frame.pack(fill=X, pady=(0, 10))
-
-        frow1 = ttk.Frame(filter_frame)
-        frow1.pack(fill=X)
-        ttk.Label(frow1, text="路径包含:").pack(side=LEFT)
+        # --- 筛选工具条 ---
+        filter_row = ttk.Frame(main_frame, style="Bg.TFrame")
+        filter_row.pack(fill=X, pady=(0, 10))
+        ttk.Label(filter_row, text="路径包含", background=C["bg"],
+                  foreground=C["muted"]).pack(side=LEFT)
         self.filter_keyword = tk.StringVar()
-        ttk.Entry(frow1, textvariable=self.filter_keyword, width=30).pack(side=LEFT, padx=(5, 15))
+        ttk.Entry(filter_row, textvariable=self.filter_keyword, width=24).pack(side=LEFT, padx=(5, 14))
 
-        ttk.Label(frow1, text="仅显示 ≥ ").pack(side=LEFT)
-        self.filter_size = tk.StringVar()
-        ttk.Entry(frow1, textvariable=self.filter_size, width=8).pack(side=LEFT, padx=(5, 2))
-        self.filter_size_unit = tk.StringVar(value="KB")
-        ttk.Combobox(frow1, textvariable=self.filter_size_unit,
-                     values=["B", "KB", "MB", "GB"], width=5,
-                     state="readonly").pack(side=LEFT, padx=(0, 15))
-
-        ttk.Label(frow1, text="扩展名:").pack(side=LEFT)
+        ttk.Label(filter_row, text="扩展名", background=C["bg"],
+                  foreground=C["muted"]).pack(side=LEFT)
         self.filter_ext = tk.StringVar()
-        ttk.Entry(frow1, textvariable=self.filter_ext, width=18).pack(side=LEFT, padx=(5, 15))
-        ttk.Label(frow1, text="(逗号分隔，如 pdf, zip)", bootstyle="secondary").pack(side=LEFT)
+        ttk.Entry(filter_row, textvariable=self.filter_ext, width=14).pack(side=LEFT, padx=(5, 4))
+        ttk.Label(filter_row, text="如 pdf, zip", background=C["bg"],
+                  foreground=C["muted"], font=self.ui_font_normal).pack(side=LEFT, padx=(0, 14))
 
-        ttk.Button(frow1, text="应用筛选", command=self.rebuild_tree,
-                   bootstyle="primary-outline").pack(side=RIGHT, padx=5)
-        ttk.Button(frow1, text="清除筛选", command=self.clear_filter,
+        self.filter_stats_label = ttk.Label(filter_row, text="", style="BgMuted.TLabel")
+        self.filter_stats_label.pack(side=RIGHT)
+
+        ttk.Button(filter_row, text="清除筛选", command=self.clear_filter,
                    bootstyle="secondary-outline").pack(side=RIGHT, padx=5)
+        ttk.Button(filter_row, text="应用筛选", command=self.rebuild_tree,
+                   bootstyle="primary-outline").pack(side=RIGHT, padx=5)
 
-        # 保留策略
-        frow2 = ttk.Frame(filter_frame)
-        frow2.pack(fill=X, pady=(8, 0))
-        ttk.Label(frow2, text="保留策略:").pack(side=LEFT)
+        # --- 大小筛选 + 保留策略行 ---
+        policy_row = ttk.Frame(main_frame, style="Bg.TFrame")
+        policy_row.pack(fill=X, pady=(0, 10))
+        ttk.Label(policy_row, text="仅显示 ≥", background=C["bg"],
+                  foreground=C["muted"]).pack(side=LEFT)
+        self.filter_size = tk.StringVar()
+        ttk.Entry(policy_row, textvariable=self.filter_size, width=7).pack(side=LEFT, padx=(5, 2))
+        self.filter_size_unit = tk.StringVar(value="KB")
+        ttk.Combobox(policy_row, textvariable=self.filter_size_unit,
+                     values=["B", "KB", "MB", "GB"], width=5,
+                     state="readonly").pack(side=LEFT, padx=(0, 16))
+        ttk.Label(policy_row, text="保留策略", background=C["bg"],
+                  foreground=C["muted"]).pack(side=LEFT)
         self.keep_policy_var = tk.StringVar(value="保留路径最短")
-        policy_combo = ttk.Combobox(frow2, textvariable=self.keep_policy_var,
+        policy_combo = ttk.Combobox(policy_row, textvariable=self.keep_policy_var,
                                     values=list(KEEP_POLICIES.keys()), width=14,
                                     state="readonly")
         policy_combo.pack(side=LEFT, padx=5)
         policy_combo.bind("<<ComboboxSelected>>", lambda e: self.apply_keep_policy())
-        ttk.Label(frow2, text="（决定每组重复中绿色保留哪个文件，切换后重新标记）",
-                  bootstyle="secondary").pack(side=LEFT, padx=5)
-        self.filter_stats_label = ttk.Label(frow2, text="", bootstyle="secondary")
-        self.filter_stats_label.pack(side=RIGHT)
 
-        # --- 中间列表区域 ---
-        list_frame = ttk.Labelframe(main_frame, text="重复文件列表 (红色标记为建议清理项)", padding="10")
-        list_frame.pack(fill=BOTH, expand=YES)
+        # --- 列表卡片 ---
+        list_card = tk.Frame(main_frame, bg=C["card"], highlightbackground=C["border"],
+                             highlightthickness=1)
+        list_card.pack(fill=BOTH, expand=YES)
 
-        # 滚动条容器
-        tree_scroll = ttk.Scrollbar(list_frame, bootstyle="round")
+        tree_scroll = ttk.Scrollbar(list_card, bootstyle="round")
         tree_scroll.pack(side=RIGHT, fill=Y)
 
         # 列定义
         columns = ("num", "path", "size", "mtime", "status")
         self.tree = ttk.Treeview(
-            list_frame,
+            list_card,
             columns=columns,
             show="headings",
             selectmode="extended",
-            bootstyle="info",
             yscrollcommand=tree_scroll.set
         )
         tree_scroll.config(command=self.tree.yview)
@@ -204,12 +277,12 @@ class WxCleanerApp:
         self.tree.heading("mtime", text="修改时间", command=lambda: self.sort_column("mtime", False))
         self.tree.heading("status", text="状态", command=lambda: self.sort_column("status", False))
 
-        # 列宽设置
-        self.tree.column("num", width=70, anchor=CENTER, stretch=False)
-        self.tree.column("path", width=500, anchor=W)
-        self.tree.column("size", width=120, anchor=E)
-        self.tree.column("mtime", width=180, anchor=CENTER)
-        self.tree.column("status", width=100, anchor=CENTER)
+        # 列宽设置 (大小列用等宽字体对齐数字)
+        self.tree.column("num", width=64, anchor=CENTER, stretch=False)
+        self.tree.column("path", width=520, anchor=W)
+        self.tree.column("size", width=110, anchor=E)
+        self.tree.column("mtime", width=170, anchor=CENTER)
+        self.tree.column("status", width=90, anchor=CENTER)
 
         self.tree.pack(fill=BOTH, expand=YES)
 
@@ -224,33 +297,37 @@ class WxCleanerApp:
         self.menu.add_command(label="标记为删除 (设为红色)", command=self.mark_item)
         self.tree.bind("<Button-3>", self.show_menu)
 
-        # --- 底部操作栏 ---
-        bottom_frame = ttk.Frame(main_frame, padding="10")
-        bottom_frame.pack(fill=X, pady=(10, 0))
+        # --- 底部状态栏 ---
+        bottom_frame = ttk.Frame(main_frame, style="Bg.TFrame", padding="0 10 0 0")
+        bottom_frame.pack(fill=X)
 
         # 进度条
-        self.progress = ttk.Progressbar(bottom_frame, orient=HORIZONTAL, mode='determinate', bootstyle="success-striped")
-        self.progress.pack(fill=X, pady=(0, 10))
+        self.progress = ttk.Progressbar(bottom_frame, orient=HORIZONTAL, mode='determinate',
+                                        bootstyle="success-striped")
+        self.progress.pack(fill=X, pady=(0, 8))
 
         # 状态与统计信息栏
-        info_frame = ttk.Frame(bottom_frame)
+        info_frame = ttk.Frame(bottom_frame, style="Bg.TFrame")
         info_frame.pack(fill=X)
 
-        self.status_label = ttk.Label(info_frame, text="准备就绪", bootstyle="secondary", font=self.ui_font_normal)
+        self.status_label = ttk.Label(info_frame, text="准备就绪", style="BgMuted.TLabel")
         self.status_label.pack(side=LEFT)
 
-        self.selection_label = ttk.Label(info_frame, text="", bootstyle="danger", font=self.ui_font_bold)
+        self.selection_label = ttk.Label(info_frame, text="", style="BgMuted.TLabel",
+                                         font=self.ui_font_mono)
         self.selection_label.pack(side=LEFT, padx=20)
 
         # 按钮
-        btn_frame = ttk.Frame(info_frame)
+        btn_frame = ttk.Frame(info_frame, style="Bg.TFrame")
         btn_frame.pack(side=RIGHT)
 
         self.link_replace_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(btn_frame, text="删除后用链接替换", variable=self.link_replace_var,
-                        bootstyle="round-toggle").pack(side=LEFT, padx=(0, 10))
-        ttk.Button(btn_frame, text="全选重复项", command=self.select_all_duplicates, bootstyle="warning-outline").pack(side=LEFT, padx=5)
-        self.delete_btn = ttk.Button(btn_frame, text="移至回收站", command=self.delete_selected, bootstyle="danger")
+                        bootstyle="round-toggle").pack(side=LEFT, padx=(0, 12))
+        ttk.Button(btn_frame, text="全选重复项", command=self.select_all_duplicates,
+                   bootstyle="warning-outline").pack(side=LEFT, padx=5)
+        self.delete_btn = ttk.Button(btn_frame, text="移至回收站", command=self.delete_selected,
+                                     bootstyle="danger", padding=(12, 4))
         self.delete_btn.pack(side=LEFT, padx=5)
 
     def browse_folder(self):
@@ -291,6 +368,9 @@ class WxCleanerApp:
         self._set_scanning_state(True)
         self.status_label.config(text="正在初始化...", bootstyle="info")
         self.progress['value'] = 0
+        self.stat_groups.config(text="…")
+        self.stat_files.config(text="…")
+        self.stat_space.config(text="…")
         # 清空列表
         for item in self.tree.get_children():
             self.tree.delete(item)
@@ -344,10 +424,10 @@ class WxCleanerApp:
     def update_results(self):
         self.progress['value'] = 100
         # 配置 Tag 样式: 状态色 + 隔行条纹
-        self.tree.tag_configure("duplicate", foreground="#e74c3c") # 浅红色
-        self.tree.tag_configure("original", foreground="#27ae60")  # 浅绿色
-        self.tree.tag_configure("even", background="#ffffff")
-        self.tree.tag_configure("odd", background="#f6f8fa")
+        self.tree.tag_configure("duplicate", foreground=C["red"])
+        self.tree.tag_configure("original", foreground=C["green_dk"])
+        self.tree.tag_configure("even", background=C["card"])
+        self.tree.tag_configure("odd", background=C["row_alt"])
 
         # 构建数据模型 (mtime 先取好，供保留策略与表格显示复用)
         self.all_rows = []
@@ -365,6 +445,12 @@ class WxCleanerApp:
 
         total_groups = len(self.duplicates)
         total_files = len(self.all_rows)
+        # 预计可释放 = 全部"重复"标记文件的大小总和 (保留项不计)
+        reclaimable = sum(r["size"] for r in self.all_rows if not r["keep"])
+        # hero 统计 (千位分隔, 仪表感)
+        self.stat_groups.config(text=f"{total_groups:,}")
+        self.stat_files.config(text=f"{total_files:,}")
+        self.stat_space.config(text=format_size(reclaimable))
         self.status_label.config(text=f"完成！找到 {total_groups} 组重复，共 {total_files} 个文件", bootstyle="success")
 
     def apply_keep_policy(self):
@@ -676,6 +762,9 @@ class WxCleanerApp:
                 error_msg += f"\n... 以及其他 {len(errors)-5} 个错误"
             messagebox.showerror("部分失败", f"成功: {success_count} 个\n失败: {len(errors)} 个\n\n失败详情:\n{error_msg}")
 
+        # 删除后刷新 hero 统计
+        self.stat_space.config(text=format_size(sum(r["size"] for r in self.all_rows if not r["keep"])))
+        self.stat_files.config(text=f"{len(self.all_rows):,}")
         self.selection_label.config(text="")
 
     def sort_column(self, col, reverse):
