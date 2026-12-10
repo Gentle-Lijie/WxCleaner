@@ -240,8 +240,12 @@ class WxCleanerApp:
         btn_frame = ttk.Frame(info_frame)
         btn_frame.pack(side=RIGHT)
 
+        self.link_replace_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(btn_frame, text="删除后用链接替换", variable=self.link_replace_var,
+                        bootstyle="round-toggle").pack(side=LEFT, padx=(0, 10))
         ttk.Button(btn_frame, text="全选重复项", command=self.select_all_duplicates, bootstyle="warning-outline").pack(side=LEFT, padx=5)
-        ttk.Button(btn_frame, text="移至回收站", command=self.delete_selected, bootstyle="danger").pack(side=LEFT, padx=5)
+        self.delete_btn = ttk.Button(btn_frame, text="移至回收站", command=self.delete_selected, bootstyle="danger")
+        self.delete_btn.pack(side=LEFT, padx=5)
 
     def browse_folder(self):
         path = filedialog.askdirectory()
@@ -484,13 +488,61 @@ class WxCleanerApp:
             self.tree.selection_add(items_to_select)
         self.on_tree_select(None)
 
+    def _resolve_link_sources(self, deleting_paths):
+        """为每个待删除文件确定链接替换的源文件（同组中不被删除者，优先保留项）。
+        返回 {deleting_path: source_path or None}。整组都被删除时无源，纯删除。"""
+        deleting = set(deleting_paths)
+        groups = defaultdict(list)
+        for row in self.all_rows:
+            groups[row["hash"]].append(row)
+
+        sources = {}
+        for rows in groups.values():
+            survivors = [r["path"] for r in rows if r["path"] not in deleting]
+            if not survivors:
+                continue
+            # 优先保留策略标记的 keep 项
+            keepers = [r["path"] for r in rows if r["keep"] and r["path"] not in deleting]
+            src = (keepers or survivors)[0]
+            for r in rows:
+                if r["path"] in deleting:
+                    sources[r["path"]] = src
+        return sources
+
+    @staticmethod
+    def _create_link(source, dest):
+        """在 dest 位置创建指向 source 的链接: 同卷优先硬链接，失败退化为符号链接。"""
+        try:
+            os.link(source, dest)
+            return "hardlink"
+        except OSError:
+            os.symlink(source, dest)
+            return "symlink"
+
     def delete_selected(self):
         selected_items = self.tree.selection()
         if not selected_items:
             messagebox.showinfo("提示", "请先选择要清理的文件")
             return
 
-        if not messagebox.askyesno("清理确认", f"确定要将选中的 {len(selected_items)} 个文件移至回收站吗？\n\n注意：这不会永久删除文件，您可以在回收站中找回。"):
+        link_replace = self.link_replace_var.get()
+        items_to_process = []
+        for item in selected_items:
+            raw_path = self.tree.item(item)['values'][1]
+            path = normalize_file_path(raw_path)
+            items_to_process.append((item, path))
+
+        link_sources = self._resolve_link_sources(p for _, p in items_to_process) if link_replace else {}
+
+        confirm_msg = f"确定要将选中的 {len(selected_items)} 个文件移至回收站吗？\n\n注意：这不会永久删除文件，您可以在回收站中找回。"
+        if link_replace:
+            n_linked = len(link_sources)
+            confirm_msg = (f"确定要将选中的 {len(selected_items)} 个文件移至回收站吗？\n\n"
+                           f"其中 {n_linked} 个将在原位置创建指向同组保留文件的链接"
+                           f"（优先硬链接），{'其余' if n_linked < len(selected_items) else ''}"
+                           "以维持原路径可访问。\n\n"
+                           "注意：硬链接不额外占用磁盘空间；删除源文件前链接副本仍保留数据。")
+        if not messagebox.askyesno("清理确认", confirm_msg):
             return
 
         # 创建删除进度窗口
@@ -512,7 +564,8 @@ class WxCleanerApp:
         y = self.root.winfo_y() + (self.root.winfo_height() // 2) - 75
         progress_win.geometry(f"+{x}+{y}")
 
-        ttk.Label(progress_win, text="正在移动文件到回收站...", font=self.ui_font_normal).pack(pady=10)
+        action_text = "正在删除并创建替换链接..." if link_replace else "正在移动文件到回收站..."
+        ttk.Label(progress_win, text=action_text, font=self.ui_font_normal).pack(pady=10)
 
         p_bar = ttk.Progressbar(progress_win, orient=HORIZONTAL, length=300, mode='determinate', bootstyle="danger-striped")
         p_bar.pack(pady=10)
@@ -531,15 +584,10 @@ class WxCleanerApp:
         btn_stop = ttk.Button(progress_win, text="停止清理", command=stop_deletion, bootstyle="secondary")
         btn_stop.pack(pady=5)
 
-        items_to_process = []
-        for item in selected_items:
-            raw_path = self.tree.item(item)['values'][1]
-            path = normalize_file_path(raw_path)
-            items_to_process.append((item, path))
-
         success_count = 0
         errors = []
         processed_count = 0
+        deleted_paths = set()
 
         ui_lock = threading.Lock()
 
@@ -547,10 +595,16 @@ class WxCleanerApp:
             if stop_flag: return None
 
             item_id, file_path = item_data
+            source = link_sources.get(file_path)
 
-            # 使用 send2trash
             try:
                 send2trash(file_path)
+                if source:
+                    try:
+                        self._create_link(source, file_path)
+                    except OSError as le:
+                        return (False, item_id, file_path,
+                                f"已删除但创建链接失败: {le}")
                 return (True, item_id, file_path, None)
             except Exception as e:
                 return (False, item_id, file_path, str(e))
@@ -586,9 +640,14 @@ class WxCleanerApp:
 
                         if success:
                             success_count += 1
+                            deleted_paths.add(fpath)
                             self.root.after(0, lambda i=item_id: self.tree.delete(i))
                         else:
                             errors.append(f"{os.path.basename(fpath)}: {err}")
+
+            # 从数据模型中移除已删除的行，保持 all_rows 与表格一致
+            if deleted_paths:
+                self.all_rows = [r for r in self.all_rows if r["path"] not in deleted_paths]
 
             self.root.after(0, lambda: progress_win.destroy() if progress_win.winfo_exists() else None)
             self.root.after(0, lambda: self.show_delete_report(success_count, errors, stop_flag))
