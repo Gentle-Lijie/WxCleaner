@@ -256,7 +256,7 @@ class WxCleanerApp:
         tree_scroll.pack(side=RIGHT, fill=Y)
 
         # 列定义
-        columns = ("num", "path", "size", "mtime", "status")
+        columns = ("num", "name", "path", "size", "mtime", "status")
         self.tree = ttk.Treeview(
             list_card,
             columns=columns,
@@ -268,17 +268,19 @@ class WxCleanerApp:
 
         # 列标题设置
         self.tree.heading("num", text="序号", anchor=CENTER, command=lambda: self.sort_column("num", False))
+        self.tree.heading("name", text="文件名", command=lambda: self.sort_column("name", False))
         self.tree.heading("path", text="文件路径", command=lambda: self.sort_column("path", False))
         self.tree.heading("size", text="大小", command=lambda: self.sort_column("size", False))
         self.tree.heading("mtime", text="修改时间", command=lambda: self.sort_column("mtime", False))
         self.tree.heading("status", text="状态", command=lambda: self.sort_column("status", False))
 
-        # 列宽设置 (大小列用等宽字体对齐数字)
-        self.tree.column("num", width=64, anchor=CENTER, stretch=False)
-        self.tree.column("path", width=520, anchor=W)
-        self.tree.column("size", width=110, anchor=E)
-        self.tree.column("mtime", width=170, anchor=CENTER)
-        self.tree.column("status", width=90, anchor=CENTER)
+        # 列宽设置
+        self.tree.column("num", width=60, anchor=CENTER, stretch=False)
+        self.tree.column("name", width=200, anchor=W)
+        self.tree.column("path", width=400, anchor=W)
+        self.tree.column("size", width=100, anchor=E)
+        self.tree.column("mtime", width=165, anchor=CENTER)
+        self.tree.column("status", width=80, anchor=CENTER)
 
         self.tree.pack(fill=BOTH, expand=YES)
 
@@ -558,7 +560,8 @@ class WxCleanerApp:
             tags = (("original", stripe) if row["keep"] else ("duplicate", stripe))
             mtime_str = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(row["mtime"])) if row["mtime"] else "未知"
             self.tree.insert("", tk.END,
-                             values=(count, row["path"], format_size(row["size"]), mtime_str, status),
+                             values=(count, os.path.basename(row["path"]), row["path"],
+                                     format_size(row["size"]), mtime_str, status),
                              tags=tags)
             count += 1
             shown += 1
@@ -584,7 +587,7 @@ class WxCleanerApp:
 
         for item in selected_items:
             try:
-                size_str = self.tree.item(item)['values'][2]
+                size_str = self.tree.item(item)['values'][3]
                 parts = str(size_str).split()
                 if len(parts) == 2:
                     val = float(parts[0])
@@ -605,7 +608,7 @@ class WxCleanerApp:
     def open_file_location(self):
         selected = self.tree.selection()
         if not selected: return
-        path = self.tree.item(selected[0])['values'][1]
+        path = self.tree.item(selected[0])['values'][2]
         try:
             folder = os.path.dirname(path)
             open_in_file_manager(folder)
@@ -621,24 +624,24 @@ class WxCleanerApp:
     def unmark_item(self):
         for item in self.tree.selection():
             vals = list(self.tree.item(item)['values'])
-            vals[4] = "保留"
+            vals[5] = "保留"
             self.tree.item(item, values=vals, tags=("original",))
-            self._set_keep_by_path(vals[1], True)
+            self._set_keep_by_path(vals[2], True)
         self.on_tree_select(None)
 
     def mark_item(self):
         for item in self.tree.selection():
             vals = list(self.tree.item(item)['values'])
-            vals[4] = "重复"
+            vals[5] = "重复"
             self.tree.item(item, values=vals, tags=("duplicate",))
-            self._set_keep_by_path(vals[1], False)
+            self._set_keep_by_path(vals[2], False)
         self.on_tree_select(None)
 
     def select_all_duplicates(self):
         self.tree.selection_remove(self.tree.selection())
         items_to_select = []
         for item in self.tree.get_children():
-            if self.tree.item(item)['values'][4] == "重复":
+            if self.tree.item(item)['values'][5] == "重复":
                 items_to_select.append(item)
         if items_to_select:
             self.tree.selection_add(items_to_select)
@@ -684,7 +687,7 @@ class WxCleanerApp:
         link_replace = self.link_replace_var.get()
         items_to_process = []
         for item in selected_items:
-            raw_path = self.tree.item(item)['values'][1]
+            raw_path = self.tree.item(item)['values'][2]
             path = normalize_file_path(raw_path)
             items_to_process.append((item, path))
 
