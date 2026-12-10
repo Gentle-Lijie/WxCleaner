@@ -45,6 +45,43 @@ def get_default_wechat_path():
     return ""
 
 
+def detect_wechat_roots():
+    """
+    探测本机所有微信数据目录，返回 [(label, path), ...]。
+    覆盖: macOS 4.x 沙盒容器、旧版 3.x 目录；Windows 4.x/3.x。
+    每个根目录下按账号(wxid_*)的子目录也会单独列出，便于精确扫描。
+    """
+    home = os.path.expanduser("~")
+    candidates = []
+    if sys.platform == "darwin":
+        candidates.append(("微信 4.x · 全部账号",
+                           "~/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files"))
+        candidates.append(("微信 3.x · 旧版",
+                           "~/Documents/WeChat Files"))
+    elif sys.platform == "win32":
+        candidates.append(("微信 4.x · 全部账号",
+                           os.path.join(home, "Documents", "xwechat_files")))
+        candidates.append(("微信 3.x · 旧版",
+                           os.path.join(home, "Documents", "WeChat Files")))
+
+    roots = []
+    seen = set()
+    for label, p in candidates:
+        path = os.path.expanduser(p)
+        if not os.path.isdir(path) or path in seen:
+            continue
+        seen.add(path)
+        roots.append((label, path))
+        # 展开账号级子目录
+        try:
+            for name in sorted(os.listdir(path)):
+                if name.startswith(("wxid_", "wx_")) and os.path.isdir(os.path.join(path, name)):
+                    roots.append((f"微信账号 · {name}", os.path.join(path, name)))
+        except OSError:
+            pass
+    return roots
+
+
 def open_in_file_manager(folder_path):
     """
     跨平台打开文件管理器并定位到指定目录。

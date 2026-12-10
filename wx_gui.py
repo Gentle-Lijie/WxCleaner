@@ -14,6 +14,7 @@ from platform_utils import (
     get_platform_font,
     open_in_file_manager,
     get_default_wechat_path,
+    detect_wechat_roots,
     should_load_ico,
     normalize_file_path,
 )
@@ -134,10 +135,15 @@ class WxCleanerApp:
                         background=C["green"], borderwidth=0, thickness=8)
 
         self.scan_path = tk.StringVar()
-        # 自动探测并预填默认微信路径（若目录存在）
-        default_path = get_default_wechat_path()
-        if default_path and os.path.exists(default_path):
-            self.scan_path.set(default_path)
+        # 自动探测本机所有微信数据目录，默认预填最精确的一个
+        self.wechat_roots = detect_wechat_roots()
+        self._root_labels = {}  # label -> path
+        if self.wechat_roots:
+            self.scan_path.set(self.wechat_roots[0][1])
+        else:
+            default_path = get_default_wechat_path()
+            if default_path and os.path.exists(default_path):
+                self.scan_path.set(default_path)
 
         self.duplicates = {} # {(size, hash): [paths]}
         # 扫描结果数据模型: [{hash, path, size, mtime, keep}, ...]
@@ -163,6 +169,20 @@ class WxCleanerApp:
         ttk.Label(title_box, text="WxCleaner", style="AppTitle.TLabel").pack(anchor=W)
         ttk.Label(title_box, text="微信重复文件清理 · 红色为建议清理项，绿色为每组保留源文件",
                   background=C["bg"], foreground=C["muted"]).pack(anchor=W)
+
+        # 微信目录一键切换（探测到多个数据目录时）
+        if self.wechat_roots:
+            for label, path in self.wechat_roots:
+                self._root_labels[label] = path
+            self.root_selector = tk.StringVar(value=self.wechat_roots[0][0])
+            def switch_root():
+                path = self._root_labels.get(self.root_selector.get())
+                if path:
+                    self.scan_path.set(path)
+            dd = self._make_dropdown(header, self.root_selector,
+                                     [l for l, _ in self.wechat_roots],
+                                     on_change=switch_root)
+            dd.pack(side=LEFT, padx=(24, 0), pady=(6, 0))
 
         self.entry = ttk.Entry(header, textvariable=self.scan_path, font=self.ui_font_normal)
         self.entry.pack(side=LEFT, fill=X, expand=YES, padx=(24, 8), pady=(6, 0))
