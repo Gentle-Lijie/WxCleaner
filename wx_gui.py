@@ -332,7 +332,7 @@ class WxCleanerApp:
             self.scan_path.set(path)
 
     # ---- 自绘下拉: Label + Canvas 三角箭头，规避 ttk/字体箭头的丑渲染 ----
-    def _make_dropdown(self, parent, variable, values, on_change=None, min_width=36):
+    def _make_dropdown(self, parent, variable, values, on_change=None):
         menu = tk.Menu(self.root, tearoff=0, font=self.ui_font_normal)
         def choose(v):
             variable.set(v)
@@ -343,9 +343,9 @@ class WxCleanerApp:
 
         frame = tk.Frame(parent, bg=C["card"], highlightbackground=C["border"],
                          highlightthickness=1)
+        # 不设 width: 按内容自适应，避免策略名被截断
         label = tk.Label(frame, textvariable=variable, bg=C["card"], fg=C["text"],
-                         font=self.ui_font_normal, padx=8, pady=3,
-                         width=max(min_width // 8, 1), anchor=W)
+                         font=self.ui_font_normal, padx=8, pady=3, anchor=W)
         label.pack(side=LEFT)
         # 光滑的下滑三角, 手绘多边形
         cv = tk.Canvas(frame, width=10, height=12, bg=C["card"],
